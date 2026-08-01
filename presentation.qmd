@@ -1,0 +1,896 @@
+---
+pagetitle: "Typed Commands and Value Objects in Spring Boot"
+format:
+  revealjs:
+    theme: [black, styles.scss]
+    title-slide: false
+    center: true
+    slide-number: c/t
+    transition: slide
+    background-transition: fade
+    width: 1280
+    height: 720
+    margin: 0.06
+    code-line-numbers: true
+    highlight-style: monokai
+    controls: true
+    progress: true
+    hash: true
+    preview-links: auto
+    smaller: false
+    scrollable: false
+slide-level: 2
+execute:
+  echo: true
+  warning: false
+  error: false
+  freeze: auto
+---
+
+## Typed Commands and Value Objects in Spring Boot {data-background-gradient="linear-gradient(135deg, #0f172a 0%, #111827 55%, #172554 100%)"}
+
+::: {.kicker}
+Engineering Standards Initiative
+:::
+
+::: {.subtitle}
+Designing state that protects correctness
+:::
+
+::: {.byline}
+Lionel Rivas, Founder and Teacher of Software Design — Develop Better
+:::
+
+::: {.notes}
+Welcome the team back. Connect this session to the first one: last time we discussed where behavior belongs. This session is about the shape of the data that behavior depends on. The tone should remain practical and non-punitive.
+:::
+
+## The second standards candidate
+
+::: {.kicker}
+Where this came from
+:::
+
+::: {.two-col}
+::: {.card .center}
+::: {.big-number}
+6/6
+:::
+
+repositories showed weakly modeled request, workflow, or persistence state
+:::
+
+::: {.card .left}
+<div class="card-title">Consequence</div>
+
+Business rules are often protected by scattered null checks, string comparisons, helper methods, and test setup instead of by the model itself.
+:::
+:::
+
+::: {.slide-note}
+Today we focus on typed commands and invariant-enforcing value objects.
+:::
+
+::: {.notes}
+Anchor the topic in the assessment findings. The exact classes differ by repository, but the recurring pattern is the same: important state is represented with generic strings, loosely validated DTOs, mutable entities, maps, or helper utilities.
+:::
+
+## The central idea
+
+::: {.kicker}
+The central idea
+:::
+
+::: {.quote}
+Correctness should not depend on everyone remembering the same informal rules.
+:::
+
+::: {.divider-line}
+:::
+
+::: {.quote-sm}
+Put important rules into the types that carry the state.
+:::
+
+::: {.notes}
+This is the thesis. The goal is not to make every field a custom class. The goal is to stop treating business-critical state as anonymous strings and mutable bags when the code clearly depends on stronger meaning.
+:::
+
+## Why it matters
+
+::: {.kicker}
+Why it matters
+:::
+
+- Invalid state travels farther before it fails.
+- Defensive checks get copied instead of centralized.
+- Tests must remember setup rules the code does not enforce.
+- Refactors are riskier because meaning is hidden in conventions.
+{.impact-list}
+
+::: {.notes}
+Emphasize that weak state modeling increases the distance between cause and failure. A bad value may be accepted at the boundary, stored, passed to a vendor, or published before anything fails.
+:::
+
+## A simple signal
+
+::: {.kicker}
+A simple signal
+:::
+
+::: {.bad-good}
+::: {.card .bad .left}
+<div class="card-title">Warning sign</div>
+
+A method accepts several `String`, `Boolean`, `Map`, or nullable values, then immediately checks what they really mean.
+:::
+
+::: {.card .good .left}
+<div class="card-title">Healthier shape</div>
+
+The method accepts a command or value object that already represents a valid concept.
+:::
+:::
+
+::: {.notes}
+This is a practical signal for daily work. We are not banning strings or booleans. We are asking whether the string or boolean is carrying domain meaning that the code repeatedly has to rediscover.
+:::
+
+## Strings are not wrong
+
+::: {.kicker}
+Important nuance
+:::
+
+::: {.quote-sm}
+A `String` is fine for text.
+:::
+
+::: {.divider-line}
+:::
+
+::: {.quote-sm}
+A `String` is weak when it secretly means <em>member id</em>, <em>document type</em>, <em>request id</em>, <em>status</em>, or <em>vendor code</em>.
+:::
+
+::: {.notes}
+This slide prevents the topic from sounding absolutist. The team should hear that this is about meaningful state, not creating wrapper classes for every primitive value in the codebase.
+:::
+
+## One relatable scenario
+
+::: {.kicker}
+Our running example
+:::
+
+::: {.three-col}
+::: {.card .left}
+<div class="card-title">Request</div>
+
+Create a correspondence document for a member
+:::
+
+::: {.card .left}
+<div class="card-title">State</div>
+
+Member id, document type, request id, delivery channel
+:::
+
+::: {.card .left}
+<div class="card-title">Risk</div>
+
+Invalid or inconsistent state leaks into workflow, persistence, and integration code
+:::
+:::
+
+::: {.slide-note}
+Same domain family as session one, different design pressure.
+:::
+
+::: {.notes}
+Keep this example fictional but familiar. The goal is to make the pattern recognizable without targeting any specific production repository.
+:::
+
+## Problem example {.medium-code}
+
+::: {.kicker}
+Weak state at the boundary
+:::
+
+```{.java code-line-numbers="1-7|9-17|19-26|28-31"}
+record DocumentRequest(
+        String memberId,
+        String documentType,
+        String requestId,
+        String deliveryChannel,
+        Map<String, Object> options
+) { }
+
+@Service
+class CreateDocumentService {
+
+    DocumentResult create(DocumentRequest request) {
+        if (request.memberId() == null || request.memberId().isBlank()) {
+            throw new BadRequestException("memberId is required");
+        }
+        if (!List.of("WELCOME", "TERMINATION", "ID_CARD")
+                .contains(request.documentType())) {
+            throw new BadRequestException("Unsupported document type");
+        }
+
+        if (request.requestId() == null || request.requestId().length() < 8) {
+            throw new BadRequestException("Invalid request id");
+        }
+        if (!Set.of("MAIL", "EMAIL").contains(request.deliveryChannel())) {
+            throw new BadRequestException("Unsupported delivery channel");
+        }
+
+        // continue workflow with strings, maps, and assumptions
+        return createDocument(request);
+    }
+}
+```
+
+::: {.notes}
+Ask the team what this service really depends on. It depends on member id format, supported document types, request id rules, delivery channel rules, and option semantics. Those rules are present, but they are not represented by the method signature.
+:::
+
+## What makes this expensive?
+
+::: {.kicker}
+The hidden cost
+:::
+
+::: {.four-col}
+::: {.card .bad .left}
+<div class="card-title">Meaning</div>
+
+The code must rediscover what each value means
+:::
+
+::: {.card .bad .left}
+<div class="card-title">Timing</div>
+
+Invalid state is rejected late
+:::
+
+::: {.card .bad .left}
+<div class="card-title">Duplication</div>
+
+Validation rules spread across handlers
+:::
+
+::: {.card .bad .left}
+<div class="card-title">Testing</div>
+
+Tests must build the right magic strings
+:::
+:::
+
+::: {.notes}
+Tie this back to change cost. The problem is not only null checks. The bigger problem is that meaning is not visible where the reader needs it: in the type signature and in the construction of the state.
+:::
+
+## Problem test {.small-code}
+
+::: {.kicker}
+The test exposes the design cost
+:::
+
+```{.java code-line-numbers="1-8|10-20|22-31|33-38"}
+@ExtendWith(MockitoExtension.class)
+class CreateDocumentServiceTest {
+
+    @InjectMocks CreateDocumentService service;
+
+    @Test
+    void createsWelcomeLetter() {
+        DocumentRequest request = new DocumentRequest(
+                "12345",
+                "WELCOME",
+                "req-0001",
+                "MAIL",
+                Map.of("template", "WL01")
+        );
+
+        DocumentResult result = service.create(request);
+
+        assertThat(result.transactionId()).isNotNull();
+    }
+
+    @Test
+    void rejectsUnsupportedType() {
+        DocumentRequest request = new DocumentRequest(
+                "12345",
+                "WelcomeLetter",  // close, but wrong convention
+                "req-0001",
+                "MAIL",
+                Map.of()
+        );
+
+        assertThatThrownBy(() -> service.create(request))
+                .isInstanceOf(BadRequestException.class);
+    }
+}
+```
+
+::: {.notes}
+Point out how the test has to know magic string conventions. A future maintainer can accidentally invent a new spelling that compiles but fails later. The compiler cannot help because everything is a string.
+:::
+
+## A useful test heuristic
+
+::: {.kicker}
+Testing signal
+:::
+
+::: {.quote}
+If test setup requires magic strings to make the object valid, the model may be too weak.
+:::
+
+::: {.slide-note}
+The test is not the problem. The test is revealing the design pressure.
+:::
+
+::: {.notes}
+This parallels the first session's test heuristic. Here the smell is not too many mocks. It is too many unprotected conventions in the test data.
+:::
+
+## A better direction
+
+::: {.kicker}
+Better shape
+:::
+
+::: {.flow}
+::: {.flow-step}
+HTTP DTO
+:::
+::: {.flow-arrow}
+→
+:::
+::: {.flow-step}
+Typed command
+:::
+::: {.flow-arrow}
+→
+:::
+::: {.flow-step}
+Use case
+:::
+:::
+
+::: {.layer-stack}
+::: {.layer}
+**DTO** -- accepts external shape
+:::
+
+::: {.layer}
+**Command** -- represents a valid request to the application
+:::
+
+::: {.layer}
+**Value objects** -- protect important identifiers, status, and business terms
+:::
+:::
+
+::: {.notes}
+The key distinction is DTO versus command. A DTO is allowed to represent incoming data. A command should represent application intent with stronger guarantees.
+:::
+
+## Better example {.medium-code}
+
+::: {.kicker}
+Boundary maps external data into application intent
+:::
+
+```{.java code-line-numbers="1-6|8-18|20-27"}
+record DocumentRequest(
+        String memberId,
+        String documentType,
+        String requestId,
+        String deliveryChannel
+) { }
+
+@Component
+class DocumentRequestMapper {
+
+    CreateDocumentCommand toCommand(DocumentRequest request) {
+        return new CreateDocumentCommand(
+                new MemberId(request.memberId()),
+                DocumentType.from(request.documentType()),
+                new RequestId(request.requestId()),
+                DeliveryChannel.from(request.deliveryChannel())
+        );
+    }
+}
+
+record CreateDocumentCommand(
+        MemberId memberId,
+        DocumentType documentType,
+        RequestId requestId,
+        DeliveryChannel deliveryChannel
+) { }
+```
+
+::: {.notes}
+This keeps HTTP concerns at the boundary but creates a stronger application request before entering the use case. The command tells the reader what the use case actually requires.
+:::
+
+## Better example {.medium-code}
+
+::: {.kicker}
+Value objects protect important identifiers
+:::
+
+```{.java code-line-numbers="1-8|10-18|20-27"}
+record MemberId(String value) {
+    MemberId {
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException("memberId is required");
+        }
+        value = value.trim();
+    }
+}
+
+record RequestId(String value) {
+    RequestId {
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException("requestId is required");
+        }
+        if (value.length() < 8) {
+            throw new IllegalArgumentException("requestId must be at least 8 characters");
+        }
+    }
+}
+
+record DocumentTransactionId(UUID value) {
+    DocumentTransactionId {
+        Objects.requireNonNull(value, "transaction id is required");
+    }
+}
+```
+
+::: {.notes}
+Records are a good fit for small immutable value objects. Do not overstate them as the only answer. The real point is that construction enforces the invariant once.
+:::
+
+## Better example {.medium-code}
+
+::: {.kicker}
+Enums protect closed sets of valid choices
+:::
+
+```{.java code-line-numbers="1-5|7-16|18-26"}
+enum DocumentType {
+    WELCOME,
+    TERMINATION,
+    ID_CARD;
+
+    static DocumentType from(String value) {
+        return Arrays.stream(values())
+                .filter(type -> type.name().equalsIgnoreCase(value))
+                .findFirst()
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "Unsupported document type: " + value));
+    }
+}
+
+enum DeliveryChannel {
+    MAIL,
+    EMAIL;
+
+    static DeliveryChannel from(String value) {
+        return Arrays.stream(values())
+                .filter(channel -> channel.name().equalsIgnoreCase(value))
+                .findFirst()
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "Unsupported delivery channel: " + value));
+    }
+}
+```
+
+::: {.notes}
+Enums are useful when the set is intentionally closed and controlled by the application. If the values are vendor-configured or database-driven, a different model may be more appropriate. The key is to make the choice explicit.
+:::
+
+## Better example {.medium-code}
+
+::: {.kicker}
+The use case receives meaningful state
+:::
+
+```{.java code-line-numbers="1-9|11-18|20-25"}
+@Service
+class CreateDocumentUseCase {
+
+    private final MemberEligibilityPolicy eligibilityPolicy;
+    private final DocumentTransactionRepository transactions;
+    private final StatusPublisher statusPublisher;
+
+    DocumentResult create(CreateDocumentCommand command) {
+        eligibilityPolicy.requireEligible(command.memberId());
+
+        DocumentTransaction transaction = DocumentTransaction.start(
+                command.memberId(),
+                command.documentType(),
+                command.requestId(),
+                command.deliveryChannel()
+        );
+
+        transactions.save(transaction);
+        statusPublisher.documentStarted(transaction.id());
+
+        return DocumentResult.from(transaction);
+    }
+}
+```
+
+::: {.notes}
+Notice what disappeared: repeated null checks, string comparisons, and parsing. The use case can now focus on workflow because command construction already protected the basic state.
+:::
+
+## Better example {.medium-code}
+
+::: {.kicker}
+Repository-owned state can protect its own invariants
+:::
+
+```{.java code-line-numbers="1-8|10-22|24-29"}
+class DocumentTransaction {
+
+    private final DocumentTransactionId id;
+    private final MemberId memberId;
+    private final DocumentType documentType;
+    private TransactionStatus status;
+    private final RequestId requestId;
+
+    static DocumentTransaction start(
+            MemberId memberId,
+            DocumentType documentType,
+            RequestId requestId,
+            DeliveryChannel deliveryChannel) {
+
+        return new DocumentTransaction(
+                new DocumentTransactionId(UUID.randomUUID()),
+                memberId,
+                documentType,
+                TransactionStatus.STARTED,
+                requestId
+        );
+    }
+
+    void markCompleted() {
+        if (status != TransactionStatus.STARTED) {
+            throw new IllegalStateException("Only started transactions can complete");
+        }
+        status = TransactionStatus.COMPLETED;
+    }
+}
+```
+
+::: {.notes}
+This slide introduces repository-owned state. The entity or aggregate should not be only a mutable persistence bag when the application depends on valid transitions. Important transitions deserve methods with names and rules.
+:::
+
+## What changed?
+
+::: {.kicker}
+From convention to contract
+:::
+
+::: {.bad-good}
+::: {.card .bad .left}
+<div class="card-title">Before</div>
+
+The code accepts loose state and checks conventions repeatedly.
+:::
+
+::: {.card .good .left}
+<div class="card-title">After</div>
+
+The code constructs valid concepts once and passes those concepts through the workflow.
+:::
+:::
+
+::: {.divider-line}
+:::
+
+::: {.quote-sm}
+The type signature becomes part of the design documentation.
+:::
+
+::: {.notes}
+The signature of the use case now communicates application intent. This is a big readability improvement. It also narrows the number of ways invalid state can enter core behavior.
+:::
+
+## Better test {.medium-code}
+
+::: {.kicker}
+Value object tests are focused and fast
+:::
+
+```{.java code-line-numbers="1-7|9-15|17-23"}
+class MemberIdTest {
+
+    @Test
+    void rejectsBlankMemberId() {
+        assertThatThrownBy(() -> new MemberId(" "))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void trimsMemberId() {
+        MemberId memberId = new MemberId(" 12345 ");
+
+        assertThat(memberId.value()).isEqualTo("12345");
+    }
+}
+
+class DocumentTypeTest {
+    @Test
+    void parsesCaseInsensitiveValue() {
+        assertThat(DocumentType.from("welcome"))
+                .isEqualTo(DocumentType.WELCOME);
+    }
+}
+```
+
+::: {.notes}
+These tests do not need Spring. They are small but valuable because they protect rules that many workflows may depend on.
+:::
+
+## Better test {.small-code}
+
+::: {.kicker}
+The use case test no longer depends on magic strings
+:::
+
+```{.java code-line-numbers="1-9|11-21|23-31|33-37"}
+@ExtendWith(MockitoExtension.class)
+class CreateDocumentUseCaseTest {
+
+    @Mock MemberEligibilityPolicy eligibilityPolicy;
+    @Mock DocumentTransactionRepository transactions;
+    @Mock StatusPublisher statusPublisher;
+
+    @InjectMocks CreateDocumentUseCase useCase;
+
+    @Test
+    void createsDocumentTransaction() {
+        CreateDocumentCommand command = new CreateDocumentCommand(
+                new MemberId("12345"),
+                DocumentType.WELCOME,
+                new RequestId("req-0001"),
+                DeliveryChannel.MAIL
+        );
+
+        DocumentResult result = useCase.create(command);
+
+        assertThat(result.transactionId()).isNotNull();
+        then(eligibilityPolicy).should().requireEligible(new MemberId("12345"));
+        then(transactions).should().save(any(DocumentTransaction.class));
+        then(statusPublisher).should().documentStarted(any());
+    }
+}
+```
+
+::: {.notes}
+The setup still creates a command, but the command is meaningful and valid by construction. If someone tries to pass an unsupported document type, the code will not compile or construction will fail before the use case test begins.
+:::
+
+## Better test {.medium-code}
+
+::: {.kicker}
+State transitions can be tested directly
+:::
+
+```{.java code-line-numbers="1-11|13-20|22-31"}
+class DocumentTransactionTest {
+
+    @Test
+    void startedTransactionCanComplete() {
+        DocumentTransaction transaction = DocumentTransaction.start(
+                new MemberId("12345"),
+                DocumentType.WELCOME,
+                new RequestId("req-0001"),
+                DeliveryChannel.MAIL
+        );
+
+        transaction.markCompleted();
+
+        assertThat(transaction.status()).isEqualTo(TransactionStatus.COMPLETED);
+    }
+
+    @Test
+    void completedTransactionCannotCompleteAgain() {
+        DocumentTransaction transaction = startedCompletedTransaction();
+
+        assertThatThrownBy(transaction::markCompleted)
+                .isInstanceOf(IllegalStateException.class);
+    }
+}
+```
+
+::: {.notes}
+This is where repository-owned state becomes important. If transaction transitions matter, put those transitions somewhere testable without a database and without a controller.
+:::
+
+## How much modeling is enough?
+
+::: {.kicker}
+Avoid overcorrection
+:::
+
+::: {.three-col}
+::: {.card .left}
+<div class="card-title">Model it</div>
+
+Business-critical identifiers, statuses, commands, transitions, closed choices
+:::
+
+::: {.card .left}
+<div class="card-title">Maybe model it</div>
+
+Values repeated across workflows or used in several decisions
+:::
+
+::: {.card .left}
+<div class="card-title">Probably skip it</div>
+
+Incidental display text, one-off technical values, pass-through fields
+:::
+:::
+
+::: {.notes}
+This slide is important. The team may hear this as “wrap everything.” That would be overwhelming. Make the rule economical: model the state that affects correctness, readability, or change safety.
+:::
+
+## Daily decision model
+
+::: {.kicker}
+Where should this rule live?
+:::
+
+::: {.two-col}
+::: {.card .left .decision}
+**Is it required for the value to exist?**  
+Put it in the value object constructor.
+
+**Is it a closed set of choices?**  
+Use an enum or explicit type.
+
+**Is it a valid application request?**  
+Represent it as a command.
+:::
+
+::: {.card .left .decision}
+**Is it a state transition?**  
+Put it on the entity or workflow state object.
+
+**Is it external formatting?**  
+Keep it in the adapter or mapper.
+
+**Is it persistence mechanics?**  
+Keep it behind the repository boundary.
+:::
+:::
+
+::: {.notes}
+This is the practical takeaway for PRs. The question is not “Should I make a class?” The question is “Where should this rule be enforced so the rest of the code can trust it?”
+:::
+
+## PR review checklist
+
+::: {.kicker}
+Questions that catch weak state early
+:::
+
+- Does this method accept several values with hidden business meaning?
+- Are we passing strings where a command, enum, or value object would clarify intent?
+- Are null, blank, range, or status checks repeated in multiple places?
+- Can invalid workflow state be constructed easily?
+- Can the rule be tested without Spring, HTTP, messaging, or a database?
+{.impact-list .compact}
+
+::: {.notes}
+This turns the learning into behavior. Encourage reviewers to use these questions to open a design conversation, not to punish style choices.
+:::
+
+## How we improve safely
+
+::: {.kicker}
+Incremental refactoring
+:::
+
+::: {.layer-stack}
+::: {.layer}
+**1.** Find a value with repeated validation or hidden meaning
+:::
+
+::: {.layer}
+**2.** Introduce a small type that protects one rule
+:::
+
+::: {.layer}
+**3.** Convert one use case boundary to accept the stronger type
+:::
+
+::: {.layer}
+**4.** Add focused tests at the new seam
+:::
+:::
+
+::: {.notes}
+Reinforce that this does not require a dramatic rewrite. A single value object or typed command can be introduced as part of the next change.
+:::
+
+## Relationship to the first standard
+
+::: {.kicker}
+How this connects
+:::
+
+::: {.bad-good}
+::: {.card .left}
+<div class="card-title">Thin handlers decide where behavior lives</div>
+
+Controllers, listeners, and delegates should not own the core workflow.
+:::
+
+::: {.card .left}
+<div class="card-title">Typed state decides what behavior can trust</div>
+
+Use cases and domain behavior should receive meaningful, valid state.
+:::
+:::
+
+::: {.divider-line}
+:::
+
+::: {.quote-sm}
+Good seams are easier to trust when the data crossing them is meaningful.
+:::
+
+::: {.notes}
+This is the relationship to the previous session. Layering gives us placement. Typed state gives us trustworthy inputs at those seams.
+:::
+
+## What comes next
+
+::: {.kicker}
+Second engineering standard
+:::
+
+::: {.quote-sm}
+Typed commands and invariant-enforcing value objects for repository-owned state
+:::
+
+::: {.divider-line}
+:::
+
+::: {.muted}
+The standard will give us examples, review criteria, test expectations, and safe refactoring guidance.
+:::
+
+::: {.notes}
+Connect the learning session to the engineering standard that will follow. The standard operationalizes the concepts from this presentation.
+:::
+
+## Takeaway {data-background-gradient="linear-gradient(135deg, #0f172a 0%, #111827 55%, #172554 100%)"}
+
+::: {.kicker}
+Takeaway
+:::
+
+::: {.quote}
+Good types move correctness closer to where state is created.
+:::
+
+::: {.subtitle}
+That makes the rest of the code easier to read, test, and change.
+:::
+
+::: {.notes}
+Close with the why. The point is not clever modeling. The point is safer change, less duplication, clearer tests, and fewer hidden rules.
+:::
